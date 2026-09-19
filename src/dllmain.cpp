@@ -46,15 +46,15 @@ float fHUDAspectRatio;
 bool bSpanAllHUD;
 bool bSpanAllBackgrounds;
 #ifdef GBFR_DEVBUILD
-// [Debug - Span HUD] per-element position overrides + probe diagnostic, and the
-// [Debug - Backgrounds] probe (dev builds only - release builds compile all of this
+// [Debug - Span HUD] per-element position overrides and the
+// [Debug - Backgrounds] probe (development builds only - release builds compile all of this
 // out and ignore both ini sections).
 // Fixed-capacity storage, filled once in ReadConfig before any hook is installed -
 // the hooks read them lock-free.
 bool bHUDProbe;
 bool bBackgroundProbe;
-// [Debug - Scene] CropFactorOverride (dev builds only): diagnostic lever left over
-// from the flash-bars hunt (ADR-0012). The experiment it was built for is CONCLUDED:
+// [Debug - Scene] CropFactorOverride (development builds only): optional override
+// described in ADR-0012:
 // the view CB's +0x59C factor is consumed by both the scene pass and full-screen
 // combat-VFX quads, and the shipping value at any non-16:9 aspect is now
 // fAspectMultiplier (the scene renders identically under 1.0 and 1.34375 - the old
@@ -62,9 +62,8 @@ bool bBackgroundProbe;
 // than 16:9, the ScreenEffects hook writes THIS value instead of the shipping
 // fAspectMultiplier. Negative = disabled.
 float fCropFactorOverride = -1.0f;
-// [Debug - Scene] WindowRefOverride (dev builds only): second experiment instrument
-// built for the flash-bars hunt. The hunt CONCLUDED via the crop factor (ADR-0012)
-// before this lever was ever needed in-game; kept as a diagnostic. Target: the view CB
+// [Debug - Scene] WindowRefOverride (development builds only): optional override
+// for the view constant buffer. Target: the view CB
 // PRODUCER (RVA 0x020D0E20; docs/PATTERNS.md 2.7/3.23) fills the window-reference pair
 //   CB +0x594 = (float)windowRefW   (int global 0x06B84098)
 //   CB +0x598 = (float)windowRefH   (int global 0x06B8409C)
@@ -76,7 +75,7 @@ float fCropFactorOverride = -1.0f;
 // the theory, UNLESS the producer runs before the patch or reads another source. The
 // hook's one-shot FIRED line therefore prints the INCOMING width before overriding.
 // When true and aspect > 16:9, a mid-hook forces CB +0x594 = windowRefH * fAspectRatio
-// (register-only). Diagnostic, NOT a shipping fix.
+// (register-only). This option is not enabled in the shipping configuration.
 bool bWindowRefOverride = false;
 // Resolved at install time from the WindowRefOverride site's second vcvtsi2ss disp32:
 // the int global the game stores to CB +0x598 right after our hooked width store. The
@@ -606,7 +605,7 @@ void ApplyResolution()
             LogError("MISS: Resolution pattern not found - feature disabled");
         }
 
-        // ---- v2.0.2 late-apply fixes (root cause analysis in hunt_present_path.txt) ----
+        // ---- v2.0.2 late-apply fixes ----
         // The boot-time "apply saved settings" path does NOT go through the 5-entry preset
         // table above. It switches the active row of the QUALITY TABLE (6 rows, stride 0x4C,
         // static defaults all 1920x1080: +0x24/+0x28 render W/H, +0x2C/+0x30 window W/H),
@@ -813,18 +812,17 @@ void GraphicalFixes()
                     // shader-consumed factor read by BOTH the scene pass and full-screen
                     // combat-VFX quads (charge flashes / finisher overlays). The correct
                     // value at any non-16:9 aspect is fAspectMultiplier (aspect / (16/9)):
-                    // field A/B at 3440x1440 with the FOV confound removed shows the scene
+                    // View-space A/B at 3440x1440 with the FOV confound removed shows the scene
                     // renders identically under 1.0 and 1.34375, while the VFX quads are
                     // sized by this factor - shipping 1.0 left them at 16:9 width with
                     // vertical bars on the 16:9 boundaries (GitHub issue #1). ADR-0004's
-                    // "fAspectMultiplier zooms the scene" diagnosis was confounded; see
+                    // The scene factor is shared with full-screen effects; see
                     // ADR-0012.
                     if (fAspectRatio != fNativeAspect)
                     {
                         ctx.xmm0.f32[0] = fAspectMultiplier;
 #ifdef GBFR_DEVBUILD
-                        // [Debug - Scene] CropFactorOverride (dev builds only): diagnostic
-                        // lever kept from the flash-bars hunt (ADR-0012); >= 0 replaces the
+                        // [Debug - Scene] CropFactorOverride (development builds only): >= 0 replaces the
                         // shipping value at >16:9.
                         if (fAspectRatio > fNativeAspect && fCropFactorOverride >= 0.0f)
                             ctx.xmm0.f32[0] = fCropFactorOverride;
@@ -839,7 +837,7 @@ void GraphicalFixes()
     }
 
 #ifdef GBFR_DEVBUILD
-    // [Debug - Scene] WindowRefOverride experiment site (dev builds only; see the
+    // [Debug - Scene] WindowRefOverride site (development builds only; see the
     // variable's comment block near the top of this file and docs/PATTERNS.md 3.23).
     // Site = inside the view-CB producer (RVA 0x020D0E20), at the windowRef pair fill:
     //   +0x00  vcvtsi2ss xmm1, xmm6, [rip->windowRefW]   (8 bytes, disp32 at +0x4)
@@ -937,8 +935,7 @@ void AspectFOVFix()
     // multiplies is stored only to [rsp+0x20] and passed to 0x0216ABE0, the culling /
     // shared-view-constants builder; the projection matrix is built at RVA 0x00750970
     // and re-reads the FOV FROM MEMORY [r14+0x9D4], out of this register's reach.
-    // (Diagnosed 2026-07-10: HIT and FIRED were both genuine - the hook ran, on the
-    // right value, at a site that cannot alter the image.) KEPT deliberately: with
+    // This register feeds the culling/shared-view-constants builder. With
     // ProjMatrixFOV below widening the rendered frustum, this hook makes the culling
     // path see the same multiplied FOV - without it, fFOVMulti > 1 culls objects
     // against the narrower unmultiplied frustum and pops them at the screen edges.
@@ -1030,7 +1027,7 @@ void AspectFOVFix()
             LogError("MISS: AspectRatio pattern not found - feature disabled");
         }
 
-        // [NEW v2.0.2] Projection-matrix builder (hunt_present_path.txt): the AspectRatio
+        // [NEW v2.0.2] Projection-matrix builder: the AspectRatio
         // hook feeds only a secondary consumer (culling/shared constants at 0x0216ABE0).
         // The REAL projection matrix is built earlier in the same function, at RVA
         // 0x00750970: dirty(+0x9DE)-triggered, xscale = 1/tan(fov/2)/aspect, writes camera
@@ -1149,7 +1146,7 @@ void AspectFOVFix()
 
 // =====================================================================================
 // Scale the main-view eye position about its look-at point, preserving the W lane.
-// Build 24719688 commits eye/at at RVA 0x68CC67 after its virtual camera update.
+// Supported builds commit eye/at after their virtual camera update.
 // When scripted-camera exclusion is enabled, ctx+0xB8 suppresses scaling.
 // Development builds can install this hook at multiplier 1 for observation.
 void CamDistCommit()
@@ -1164,10 +1161,11 @@ void CamDistCommit()
     if (!bWantHook)
         return;   // m == 1.0 and (release, or dev with CamDiag off) -> zero overhead
 
-    // Build 24719688: the first of ten view-update arguments at RVA 0x22ADA9
-    // resolves to the primary view at RVA 0x7C23820.
-    const uintptr_t mainViewRva = Memory::ModuleTimestamp(baseModule) == 0x6A7DA26E
-        ? 0x07C23820 : 0x07C235A0;
+    // The first of ten view-update arguments at RVA 0x22ADA9 identifies the
+    // primary view. Each supported executable has its own verified context RVA.
+    const auto timestamp = Memory::ModuleTimestamp(baseModule);
+    const uintptr_t mainViewRva = timestamp == 0x6A8EC59E ? 0x07C24860
+        : timestamp == 0x6A7DA26E ? 0x07C23820 : 0x07C235A0;
     g_pCamCtx0 = reinterpret_cast<const uint8_t*>((uintptr_t)baseModule + mainViewRva);
 
     // Count writer entries independently of the final eye-store path.
@@ -1195,10 +1193,9 @@ void CamDistCommit()
     }
 #endif
 
-    // The main-view virtual update (vtable+0x20, RVA 0x941C00) reads this
-    // DWORD at RVAs 0x941ED6/0x941F77 and clears it at RVA 0x941F84.
-    // It executes before the committed-eye writer, allowing a same-frame gate.
-    if (bExcludeScriptedCameras && Memory::ModuleTimestamp(baseModule) != 0x6A7DA26E)
+    // The main-view virtual update at vtable+0x20 reads and clears DWORD +0xB8
+    // before the committed-eye writer. The offset is verified for both builds.
+    if (bExcludeScriptedCameras && timestamp != 0x6A7DA26E && timestamp != 0x6A8EC59E)
     {
         LogError("CamDist: scripted-state offset has not been verified for this build; distance hook disabled");
         return;
@@ -1314,11 +1311,11 @@ void CamDistCommit()
 
 #ifdef GBFR_DEVBUILD
     // The shared entry hook above supplies g_CamCommitEntriesCtx0. Keep the remaining
-    // diagnostic-only message probes under the CamDiag gate.
+    // read-only message probes under the CamDiag gate.
     if (bCamDiag)
     {
         // DIAG-CAM2 stream D: id-6 camera-message consumer counter - v1's distance path.
-        // Pattern verified unique offline @ RVA 0x00A840D7 (CAMDIST_HUNT2 4.2):
+        // Pattern verified unique at RVA 0x00A840D7:
         //   +0x00  mov eax, [rsi+0x18]     ; payload id  <== COUNTING HOOK
         //   +0x09  vmovss xmm0, [rsi+0x1C] ; distance (cm)
         // Count + last dist only; the message is NEVER modified. Independent dev
@@ -1450,7 +1447,7 @@ void HUDFix()
         // [Debug - Backgrounds] Probe = true (dev builds only - release builds compile
         // it out) logs every unique object id flowing through the >16:9 width hook
         // (first 512) as a greppable "PROBE-BG:" line with id/size/widen-verdict - the
-        // capture workflow for full-screen overlay quads that still render at 16:9
+        // identifier list for full-screen overlay quads that still render at 16:9
         // width because their id is not in BackgroundWidthIDs (e.g. the Io
         // charge-complete flash, GitHub issue #1).
         uint8_t* UIBackgroundsScanResult = Memory::PatternScan(baseModule, "41 ?? ?? ?? ?? 00 E8 ?? ?? ?? ?? 80 ?? ?? ?? 00 0F ?? ?? ?? ?? ?? 48 ?? ?? ?? ?? 48 ?? ?? E8 ?? ?? ?? ?? 48 ?? ?? ?? C5 ?? ?? ?? ?? ?? ?? 00");
@@ -1587,7 +1584,7 @@ void HUDFix()
 
                     uint8_t* child = reinterpret_cast<uint8_t*>(ctx.rcx);
                     uint8_t* parent = reinterpret_cast<uint8_t*>(ctx.rax);
-                    // The site's test/jz at +0x07 jumps past +0x1C when rax is null, so
+                    // The site's branch at +0x07 jumps past +0x1C when rax is null, so
                     // parent is non-null whenever this runs; the check is defensive only.
                     if (!child || !parent)
                         return;
@@ -1596,7 +1593,7 @@ void HUDFix()
                     const uint32_t childId = *reinterpret_cast<uint32_t*>(child + 0x1C4);
 
 #ifdef GBFR_DEVBUILD
-                    // Probe diagnostic ([Debug - Span HUD] Probe, dev builds only): one
+                    // Probe ([Debug - Span HUD] Probe, development builds only): one
                     // greppable line per unique child id (first 512 - same capacity
                     // bump as PROBE-BG: menu traffic alone can eat hundreds of unique
                     // ids before the interesting combat elements appear), logged at
@@ -1644,7 +1641,7 @@ void HUDFix()
                     // decision so even menu children kept at 16:9 can be pushed to the
                     // true screen edge.
                     // Position only - the widen registers are never touched here.
-                    // Same capture-base-then-rewrite style as the Combat Prompts map:
+                    // Store the initial position, then rewrite it consistently:
                     //   MoveIds     : px.x = base + explicit deltaX (overrides EdgeSnapIds)
                     //   EdgeSnapIds : px.x = base + sign(base) * (2160*fHUDAspectRatio - 3840)/2
                     //                 (the canvas half-widening delta; right-side elements
@@ -1684,7 +1681,7 @@ void HUDFix()
                             {
                                 idx = moveCount++;
                                 moveIds[idx] = childId;
-                                moveBase[idx] = fPxX; // one-shot base capture
+                                moveBase[idx] = fPxX; // initial position
                                 if (bEdgeSnap && fabsf(fPxX) < 1.0f)
                                     LogWarn("FIRED: HUDConstraints EdgeSnap id=%u base px.x=%g is ~0 - side unknown, left unchanged", childId, fPxX);
                                 else
@@ -1701,7 +1698,7 @@ void HUDFix()
                                         *reinterpret_cast<float*>(child + 0x19C) = fBase + (fBase > 0.0f ? fSnapDelta : -fSnapDelta); // struct write [child+0x19C]
                                         probeLog("edgesnap");
                                     }
-                                    // |base| < 1: no write (warned once at capture)
+                                    // |base| < 1: no write
                                 }
                                 else
                                 {
@@ -1715,7 +1712,7 @@ void HUDFix()
 
                     // (C) Combat Prompts recenter (wide only): centered-anchor children of
                     // the combat-prompt host sitting >= 1600px out get their base px.x
-                    // captured once, then rescaled by fAspectMultiplier every pass.
+                    // stored once, then rescaled by fAspectMultiplier every pass.
                     if (fAspectRatio > fNativeAspect && parentId == 2939675107u)
                     {
                         float fAnchorAx = *reinterpret_cast<float*>(child + 0x1A4);
@@ -1738,7 +1735,7 @@ void HUDFix()
                             {
                                 idx = promptCount++;
                                 promptIds[idx] = childId;
-                                promptBase[idx] = fPxX; // one-shot base capture
+                                promptBase[idx] = fPxX; // initial position
                                 LogInfo("FIRED: HUDConstraints combat prompt id=%u px.x %g -> %g (x%g)",
                                     childId, fPxX, fPxX * fAspectMultiplier, fAspectMultiplier);
                             }
@@ -1752,7 +1749,7 @@ void HUDFix()
 
                     // (D) gameplay HUD root: span unconditionally. This is the one v1 id
                     // community research still carries for this exe build; our 2026-07-10
-                    // diagnostic never saw it, so it may be dead - harmless if absent, and
+                    // This path may be unused on this build - harmless if absent, and
                     // the one-shot log tells us if it is alive after all.
                     if (parentId == 1719602056u)
                     {
@@ -1830,7 +1827,7 @@ void HUDFix()
                     else if (fAspectRatio < fNativeAspect)
                         ctx.xmm0.f32[0] = (float)3840 / fHUDAspectRatio;   // register-only: parent height
                     else
-                        return; // exactly 16:9 - nothing widened, skip diagnostics
+                        return; // exactly 16:9 - nothing widened
                     probeLog("widen");
 
                     {
@@ -1958,7 +1955,7 @@ void GraphicalTweaks()
         // high-detail models visible further away. Unique hit RVA 0x020E56C0, hook +0x8
         // (vdivss encodes as 8 bytes; xmm2 only holds the ratio after it). Confidence: MEDIUM -
         // the engine may have other LOD paths this does not cover; fallback candidate
-        // RVA 0x0322ADDE (see hunt_lod_fpscap.txt).
+        // RVA 0x0322ADDE.
         uint8_t* LODDistanceScanResult = Memory::PatternScan(baseModule, "C5 FA 5E 96 BC 03 00 00 48 C1 F8 04 48 83 C2 10 C5 FA 10 05");
         if (LODDistanceScanResult)
         {
@@ -2047,12 +2044,12 @@ void FPSCap()
     }
 }
 
-// One-shot diagnostic dump of every resolution-related location we know of
+// One-shot dump of resolution-related locations
 // (v2.0.4 RVAs; re-pinned after the recompile - the whole .data rebased +0x1280 uniformly,
 // see the v2.0.4 migration note). Tells us which layer still thinks 16:9.
 static void DiagDump()
 {
-    // These optional diagnostics still use v2.0.4 resolution globals. Actual
+    // These optional values still use v2.0.4 resolution globals. Actual
     // resolution patches derive their table addresses from instructions.
     if (Memory::ModuleTimestamp(baseModule) != 0x6A6FFBA5)
     {
@@ -2071,7 +2068,7 @@ static void DiagDump()
     LogInfo("DIAG: swapchain=%ux%u | uiCachedW=%u", rd(0x07191278), rd(0x07191280), rd(0x0701F4D0));
     // [issue #3] src_render + the derived downsampled-blur buffer (GaussScaledTarget family,
     // shared by the pause/modal backdrop). Buffer size was ruled out as the tiling cause
-    // (1920x1080 tiles just like 960x540 did); kept as a general resolution-path diagnostic.
+    // (1920x1080 tiles just like 960x540 did); retained for resolution-path reporting.
     LogInfo("DIAG: src_render=%ux%u | gauss_buffer=%ux%u",
         rd(0x06B822E0), rd(0x06B822E4), rd(0x06B822CC), rd(0x06B822C8));
 }
@@ -2099,7 +2096,7 @@ static void DiagCam2Watchdog()
     if (!bCamDiag)
         return;
 
-    constexpr int kMaxLines = 128;   // shared change-line budget per session
+    constexpr int kMaxLines = 128;   // shared change-line budget
     int iLines = 0;
 
     if (!g_pCamCtx0) return;
@@ -2127,7 +2124,7 @@ static void DiagCam2Watchdog()
     uint32_t lastMsgCount = 0;
     bool bHaveCounters = false;
 
-    // Stream C state (behavior object; floats compared bitwise so a NaN field
+    // Stream C state (behavior object; floats compared bitwise so a NaN value
     // cannot burn the budget every tick).
     unsigned long long lastObj = 0;
     unsigned long long lastVtable = 0;
@@ -2139,7 +2136,7 @@ static void DiagCam2Watchdog()
     uint8_t lastManual = 0, lastRecommit = 0;
     bool bHaveFlags = false;
 
-    // Stream F state (CAMDIST_HUNT3 live-writer verification counters).
+    // Stream F state (live-writer counters).
     uint32_t lastFiresCtx0 = 0, lastFiresOther = 0, lastEntriesCtx0 = 0;
     bool bHaveCommit = false;
 
@@ -2199,7 +2196,7 @@ static void DiagCam2Watchdog()
             }
         }
 
-        // F) CAMDIST_HUNT3 live-writer counters (0x00691F60 / 0x00692497), every 5th
+        // F) Live-writer counters (0x00691F60 / 0x00692497), every 5th
         // tick, on change. This is the SHIPPING multiplier's site - the same 0x00692497
         // mid-hook that scales the eye also feeds these counters in dev+CamDiag builds.
         // The |eye-at| here is the PRE-multiply sample (measured before the scale in the
@@ -2317,7 +2314,7 @@ DWORD __stdcall Main(void*)
 {
     Logging();
     const auto timestamp = Memory::ModuleTimestamp(baseModule);
-    if (timestamp != 0x6A6FFBA5 && timestamp != 0x6A7DA26E)
+    if (timestamp != 0x6A6FFBA5 && timestamp != 0x6A7DA26E && timestamp != 0x6A8EC59E)
     {
         LogError("Unsupported game build (PE timestamp 0x%08X): no patches installed. Update GBFRUltrawide for this executable.", timestamp);
         return 0;
@@ -2328,7 +2325,7 @@ DWORD __stdcall Main(void*)
     GraphicalFixes();
     AspectFOVFix();
     CamDistCommit();    // SHIPPING camera distance multiplier at the register-base eye
-                        // committer 0x00692497 (CAMDIST_HUNT3). One mid-hook in both
+                        // committer 0x00692497. One mid-hook in both
                         // flavors; dev+CamDiag adds the DIAG counting/entry/msg hooks.
                         // No pattern overlap with the AspectFOVFix block above.
     NameplateFix();     // before HUDFix: resolves g_pNameplateScalar, which the
