@@ -9,6 +9,7 @@
 #include <safetyhook.hpp>
 
 HMODULE baseModule = GetModuleHandle(NULL);
+constexpr uint32_t kGame211Timestamp = 0x6AF45430;
 
 // Logger and config setup
 inipp::Ini<char> ini;
@@ -53,29 +54,11 @@ bool bSpanAllBackgrounds;
 // the hooks read them lock-free.
 bool bHUDProbe;
 bool bBackgroundProbe;
-// [Debug - Scene] CropFactorOverride (development builds only): optional override
-// described in ADR-0012:
-// the view CB's +0x59C factor is consumed by both the scene pass and full-screen
-// combat-VFX quads, and the shipping value at any non-16:9 aspect is now
-// fAspectMultiplier (the scene renders identically under 1.0 and 1.34375 - the old
-// "it zooms the scene" reading was confounded). When >= 0 and the screen is wider
-// than 16:9, the ScreenEffects hook writes THIS value instead of the shipping
-// fAspectMultiplier. Negative = disabled.
+// CropFactorOverride replaces the shared scene and combat-effect crop factor
+// at aspect ratios above 16:9. A negative value disables the override.
 float fCropFactorOverride = -1.0f;
-// [Debug - Scene] WindowRefOverride (development builds only): optional override
-// for the view constant buffer. Target: the view CB
-// PRODUCER (RVA 0x020D0E20; docs/PATTERNS.md 2.7/3.23) fills the window-reference pair
-//   CB +0x594 = (float)windowRefW   (int global 0x06B84098)
-//   CB +0x598 = (float)windowRefH   (int global 0x06B8409C)
-// Theory (MEDIUM): a shader sizes the full-screen combat-flash quad as
-// renderH * (CB+0x594 / CB+0x598); if the pair holds 1920/1080 the quad is 16:9 ->
-// vertical bars exactly at the 16:9 boundaries at 3440x1440.
-// OPEN CONTRADICTION the instrument settles: the runtime DIAG dump shows the globals
-// already patched to 3440/1440 (ResPublish) - the ratio would already be 2.389, killing
-// the theory, UNLESS the producer runs before the patch or reads another source. The
-// hook's one-shot FIRED line therefore prints the INCOMING width before overriding.
-// When true and aspect > 16:9, a mid-hook forces CB +0x594 = windowRefH * fAspectRatio
-// (register-only). This option is not enabled in the shipping configuration.
+// At aspect ratios above 16:9, WindowRefOverride computes the constant
+// buffer's reference width from its reference height and the display aspect.
 bool bWindowRefOverride = false;
 // Resolved at install time from the WindowRefOverride site's second vcvtsi2ss disp32:
 // the int global the game stores to CB +0x598 right after our hooked width store. The
@@ -808,16 +791,9 @@ void GraphicalFixes()
                     static std::atomic<bool> logged{ false };
                     if (!logged.exchange(true)) LogInfo("FIRED: ScreenEffects");
 
-                    // v2.0.2: this store is the view constant block's +0x59C, a
-                    // shader-consumed factor read by BOTH the scene pass and full-screen
-                    // combat-VFX quads (charge flashes / finisher overlays). The correct
-                    // value at any non-16:9 aspect is fAspectMultiplier (aspect / (16/9)):
-                    // View-space A/B at 3440x1440 with the FOV confound removed shows the scene
-                    // renders identically under 1.0 and 1.34375, while the VFX quads are
-                    // sized by this factor - shipping 1.0 left them at 16:9 width with
-                    // vertical bars on the 16:9 boundaries (GitHub issue #1). ADR-0004's
-                    // The scene factor is shared with full-screen effects; see
-                    // ADR-0012.
+                    // The scene and full-screen effects share the crop factor at
+                    // +0x59C. Scale it with the display aspect to fill the view
+                    // outside 16:9 (ADR-0012).
                     if (fAspectRatio != fNativeAspect)
                     {
                         ctx.xmm0.f32[0] = fAspectMultiplier;
@@ -930,7 +906,7 @@ void AspectFOVFix()
     // +0x9..+0x10 vs +0x1A..+0x1E (the 9-byte vmulss between them stays intact); at
     // the view-params site +0x11.. vs +0x20...
 
-    // [ROLE CHANGE 2026-07-10] ViewParamsFOV - culling/shared-view-constants FOV
+    // ViewParamsFOV - culling/shared-view-constants FOV
     // consistency. This hook does NOT change the rendered FOV (ADR-0011): the xmm3 it
     // multiplies is stored only to [rsp+0x20] and passed to 0x0216ABE0, the culling /
     // shared-view-constants builder; the projection matrix is built at RVA 0x00750970
@@ -970,7 +946,7 @@ void AspectFOVFix()
         }
     }
 
-    // [NEW 2026-07-10] ProjMatrixFOV - THE rendered gameplay-FOV multiplier (ADR-0011).
+    // ProjMatrixFOV - the rendered FOV multiplier (ADR-0011).
     // Site = the projection-matrix builder @ RVA 0x00750970 (the same site
     // ProjMatrixAspect hooks): dirty(+0x9DE)-triggered, and it serves EVERY camera
     // whose dirty flag is set - gameplay, cutscenes, menu 3D scenes. There is no clean
@@ -1120,10 +1096,22 @@ void AspectFOVFix()
         // message no longer carries FOV, and ProjMatrixFOV is a plain multiplier with
         // no aspect term).
         LogWarn("Gameplay FOV vert- compensation is NOT SUPPORTED on game v2.0.4 (the camera message no longer carries FOV) - gameplay FOV stays uncorrected below 16:9");
-        // [FIXED v2.0.2] Cutscene FOV: 4 hits, PatternScan returns the first.
-        // All 4 hits are identical inlined copies of the cutscene path; only the first is hooked for now.
-        // This hook is only installed when fAspectRatio < 16:9, so 21:9 users are unaffected either way.
-        uint8_t* CutsceneFOVScanResult = Memory::PatternScan(baseModule, "48 ?? ?? ?? C5 ?? ?? ?? ?? ?? ?? 00 C5 ?? ?? ?? ?? ?? ?? 00 C5 ?? ?? ?? ?? ?? ?? ?? C5 ?? ?? ?? ?? ?? ?? ?? 00 48 ?? ??");
+        uint8_t* CutsceneFOVScanResult = nullptr;
+        if (Memory::ModuleTimestamp(baseModule) == kGame211Timestamp)
+        {
+            // Keep the original cutscene branch. Other functions also match
+            // the generic signature but use a different stack layout.
+            constexpr uintptr_t cutsceneRva = 0x317B1C9;
+            const auto hits = Memory::PatternScanAll(baseModule,
+                "48 6B C7 38 C5 F8 28 85 F0 00 00 00 C5 F8 28 8D 00 01 00 00 C5 F8 28 95 10 01 00 00 C5 F8 11 48 10");
+            auto* site = reinterpret_cast<uint8_t*>(baseModule) + cutsceneRva;
+            if (hits.size() == 4 && std::find(hits.begin(), hits.end(), site) != hits.end())
+                CutsceneFOVScanResult = site;
+        }
+        else
+        {
+            CutsceneFOVScanResult = Memory::PatternScan(baseModule, "48 ?? ?? ?? C5 ?? ?? ?? ?? ?? ?? 00 C5 ?? ?? ?? ?? ?? ?? 00 C5 ?? ?? ?? ?? ?? ?? ?? C5 ?? ?? ?? ?? ?? ?? ?? 00 48 ?? ??");
+        }
         if (CutsceneFOVScanResult)
         {
             LogInfo("HIT: CutsceneFOV: %s+0x%llx", sExeName.c_str(), ModOffset(CutsceneFOVScanResult));
@@ -1161,11 +1149,17 @@ void CamDistCommit()
     if (!bWantHook)
         return;   // m == 1.0 and (release, or dev with CamDiag off) -> zero overhead
 
-    // The first of ten view-update arguments at RVA 0x22ADA9 identifies the
-    // primary view. Each supported executable has its own verified context RVA.
+    // The first of ten consecutive calls to the writer receives the primary view.
     const auto timestamp = Memory::ModuleTimestamp(baseModule);
-    const uintptr_t mainViewRva = timestamp == 0x6A8EC59E ? 0x07C24860
-        : timestamp == 0x6A7DA26E ? 0x07C23820 : 0x07C235A0;
+    uintptr_t mainViewRva;
+    switch (timestamp)
+    {
+        case kGame211Timestamp: mainViewRva = 0x07D29500; break;
+        case 0x6A8EC59E: mainViewRva = 0x07C24860; break;
+        case 0x6A7DA26E: mainViewRva = 0x07C23820; break;
+        case 0x6A6FFBA5: mainViewRva = 0x07C235A0; break;
+        default: return;
+    }
     g_pCamCtx0 = reinterpret_cast<const uint8_t*>((uintptr_t)baseModule + mainViewRva);
 
     // Count writer entries independently of the final eye-store path.
@@ -1194,8 +1188,8 @@ void CamDistCommit()
 #endif
 
     // The main-view virtual update at vtable+0x20 reads and clears DWORD +0xB8
-    // before the committed-eye writer. The offset is verified for both builds.
-    if (bExcludeScriptedCameras && timestamp != 0x6A7DA26E && timestamp != 0x6A8EC59E)
+    // before the committed-eye writer on builds supporting the state gate.
+    if (bExcludeScriptedCameras && timestamp == 0x6A6FFBA5)
     {
         LogError("CamDist: scripted-state offset has not been verified for this build; distance hook disabled");
         return;
@@ -1429,20 +1423,8 @@ void HUDFix()
         // Full story in docs/adr/0006-canvas-manager-invariant-fix.md.
 
 
-        // [FIXED v2.0.2] Span backgrounds - struct offsets shifted -0x38, width now in xmm1,
-        // <16:9 hook moved base+0x28 -> base+0x29 (v1 offset landed inside the 8-byte vmovss xmm4,[rax+0x1C0])
-        //
-        // [CROSS-VERIFIED 2026-07-10 against community ultrawide research for this exe
-        //  build 0x6A3E573A]
-        // - ID lists match exactly: width 12 IDs (incl. main-menu bg 2384707215), height
-        //   11 IDs (= width list minus dialogue bg 2454207042). No changes needed.
-        // - Formulas match: width path gates on [obj+0x1BC]==3840 and writes
-        //   xmm1 = 2160*fAspectRatio; height path writes xmm4 = 3840/fAspectRatio;
-        //   bSpanAllBackgrounds override (w==3840 && h==2160) writes 2160*fHUDAspectRatio.
-        // - Hook offsets: width at pattern+0x2F (our base). A height hook at pattern+0x57
-        //   would land MID-INSTRUCTION in this exe (an off-by-one seen in the wild, never
-        //   exercised - it only installs at <16:9); the correct post-load boundary is
-        //   pattern+0x58 = our base+0x29, which is what we already use. KEEP base+0x29.
+        // The width hook uses xmm1 at pattern+0x2F. The height hook uses
+        // xmm4 after its load at pattern+0x58 and excludes dialogue backgrounds.
         //
         // [Debug - Backgrounds] Probe = true (dev builds only - release builds compile
         // it out) logs every unique object id flowing through the >16:9 width hook
@@ -1747,10 +1729,7 @@ void HUDFix()
                         }
                     }
 
-                    // (D) gameplay HUD root: span unconditionally. This is the one v1 id
-                    // community research still carries for this exe build; our 2026-07-10
-                    // This path may be unused on this build - harmless if absent, and
-                    // the one-shot log tells us if it is alive after all.
+                    // (D) Expand the gameplay HUD root to the configured HUD aspect.
                     if (parentId == 1719602056u)
                     {
                         static std::atomic<bool> rootLogged{ false };
@@ -2007,21 +1986,9 @@ void FPSCap()
         {
             LogInfo("HIT: FPSCap: %s+0x%llx (data patch, no hook)", sExeName.c_str(), ModOffset(FPSCapScanResult));
 
-            // [REWORKED 2026-07-11, GitHub issue #4 / ADR-0014] The v1-inherited mid-hook at
-            // +0xC is REMOVED: offline disasm of the whole main-loop function showed the
-            // limiter's spin-loop head (0x001B6E70) is the very next byte after the hook
-            // site (a 1-byte nop @ +0xC) - safetyhook's 5-byte jmp overlaps it, so the
-            // loop's back-edge (jmp @ 0x001B6EC0) lands INSIDE our patch bytes. The hook
-            // was never safe; any behavior from "no effect" to corruption was possible.
-            //
-            // The correct mechanism is a pure data patch: the 3-entry frame-time table this
-            // lea points to is the exe's ONLY reader site (full rip-relative + absolute-VA
-            // xref sweep, 2026-07-11), xmm10 is never spilled, and the table is re-read
-            // every frame - so rewriting the 1/120 entry to 1/240 fully raises the cap with
-            // zero code-patch risk. Only the in-game "120" setting becomes 240; 30/60 keep
-            // their meaning. Do NOT raise beyond 240: the engine clamps its timestep scale
-            // to [0.25, 3.0] relative to 60Hz, and 1/240 sits exactly on the 0.25 bound -
-            // any faster and game logic runs faster than real time.
+            // The limiter reads the frame-time table each frame. Edit only
+            // its 120 fps entry and leave the spin-loop instructions intact.
+            // The 240 fps value corresponds to the engine's minimum timestep.
             double* pFrameTimeTable = reinterpret_cast<double*>(Memory::GetAbsolute64((uintptr_t)FPSCapScanResult + 3));
             LogInfo("FPS Cap: frame-time table at %s+0x%llx = {1/%.0f, 1/%.0f, 1/%.0f}",
                 sExeName.c_str(), ModOffset((uint8_t*)pFrameTimeTable),
@@ -2314,10 +2281,28 @@ DWORD __stdcall Main(void*)
 {
     Logging();
     const auto timestamp = Memory::ModuleTimestamp(baseModule);
-    if (timestamp != 0x6A6FFBA5 && timestamp != 0x6A7DA26E && timestamp != 0x6A8EC59E)
+    if (timestamp != 0x6A6FFBA5 && timestamp != 0x6A7DA26E &&
+        timestamp != 0x6A8EC59E && timestamp != kGame211Timestamp)
     {
         LogError("Unsupported game build (PE timestamp 0x%08X): no patches installed. Update GBFRUltrawide for this executable.", timestamp);
         return 0;
+    }
+    if (timestamp == kGame211Timestamp)
+    {
+        const auto* image = reinterpret_cast<const uint8_t*>(baseModule);
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
+        constexpr char primaryViewCall[] = "\x48\x8D\x0D\x56\x40\xB0\x07\xE8\x61\xA2\x47\x00";
+        constexpr char cameraStores[] = "\xC5\xF8\x29\x46\x10\xC5\xF8\x29\x4E\x20";
+        constexpr char scriptedStateClear[] = "\xC7\x86\xB8\x00\x00\x00\x00\x00\x00\x00";
+        if (nt->OptionalHeader.SizeOfImage != 0x832A000 ||
+            std::memcmp(image + 0x2254A3, primaryViewCall, sizeof(primaryViewCall) - 1) != 0 ||
+            std::memcmp(image + 0x69FC47, cameraStores, sizeof(cameraStores) - 1) != 0 ||
+            std::memcmp(image + 0x95F6F4, scriptedStateClear, sizeof(scriptedStateClear) - 1) != 0)
+        {
+            LogError("Unexpected game 2.1.1 camera layout: no patches installed.");
+            return 0;
+        }
     }
     ReadConfig();
     ApplyResolution();
