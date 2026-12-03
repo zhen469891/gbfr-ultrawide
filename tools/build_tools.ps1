@@ -41,7 +41,7 @@ function Find-VcVars64 {
     return $null
 }
 
-# Compile the analyzer with the vendored Zydis implementation.
+# Compile flags (mirrors scratchpad: cl /O2 /EHsc /I. /DZYDIS_STATIC_BUILD ... Zydis.c)
 # Zydis.h already #defines ZYDIS_STATIC_BUILD / ZYCORE_STATIC_BUILD, so we do not
 # pass them again (avoids C4005 redefinition warnings).
 # Quote each path. Object dir goes to a subfolder ending in '\\' so the trailing

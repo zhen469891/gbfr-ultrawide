@@ -2,7 +2,6 @@
 
 #define NOMINMAX
 
-#include <optional>
 #include <safetyhook.hpp>
 
 

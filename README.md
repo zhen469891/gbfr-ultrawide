@@ -1,8 +1,8 @@
 # GBFRUltrawide
 
-> Custom-resolution & ultrawide (21:9 / 32:9) fix for **Granblue Fantasy: Relink v2.0.4** — a v2.0.4 rebuild of Lyall's GBFRelinkFix.
+> Custom-resolution & ultrawide (21:9 / 32:9) fix for **Granblue Fantasy: Relink v2.0.4 – v2.1.1** — a v2.x rebuild of Lyall's GBFRelinkFix.
 
-Ultrawide / non-16:9 fix for **Granblue Fantasy: Relink v2.0.4**, shipped as an x64 ASI
+Ultrawide / non-16:9 fix for **Granblue Fantasy: Relink v2.0.4 – v2.1.1**, shipped as an x64 ASI
 plugin. It restores custom resolutions, correct aspect ratio, and a proper HUD on
 21:9 / 32:9 (and narrower) displays.
 
@@ -57,7 +57,7 @@ If you need an alternative, other ultrawide fixes for Relink are:
 | Disable TAA | `[Disable TAA]` | Turns off temporal anti-aliasing. |
 | Raise FPS cap to 240 | `[Raise Framerate Cap]` | Turns the in-game "120" option into 240. Experimental; physics can misbehave above 30 fps. |
 
-### Known limitations on v2.0.4
+### Known limitations on v2.x
 
 - **Gameplay FOV multiplier affects cutscenes too.** The multiplier is applied inside the
   projection-matrix builder, which serves *every* 3D camera — gameplay, cutscenes and menu
@@ -88,7 +88,7 @@ If you need an alternative, other ultrawide fixes for Relink are:
 
 ## Installing
 
-The game must be at version **v2.0.4** (see [Compatibility](#compatibility)).
+The game must be at version **v2.0.4, v2.0.5 or v2.1.1** (see [Compatibility](#compatibility)).
 
 ### 1. Download the release
 
@@ -157,7 +157,17 @@ identical to upstream GBFRelinkFix so an existing config carries over. Key optio
 
 ## Compatibility
 
-Built and verified **exclusively for game v2.0.4** (module timestamp `1785723813`). Every
+Supported game builds (PE timestamp):
+
+| Game | PE timestamp | Status |
+| --- | --- | --- |
+| v2.0.4 | `0x6A6FFBA5` | verified in-game (no scripted-camera exclusion) |
+| v2.0.5 (Steam build 24719688) | `0x6A7DA26E` | verified in-game by a contributor |
+| Steam build 24955526 | `0x6A8EC59E` | offline-verified only |
+| v2.1.1 (Steam build 26700131) | `0x6AF45430` | offline-verified only |
+
+On an unknown build the camera-distance multiplier disables itself (its main-view address
+is pinned per build); every other feature still runs off its byte pattern. Every
 pattern is anchored to code the v2.0.2 compiler emitted, so a **future game update will
 very likely break some or all patterns** — exactly as v2.0 broke the original mod. When
 that happens, the log flips the affected features to `MISS` and disables *only* those
@@ -203,7 +213,7 @@ The log is at **`scripts\GBFRUltrawide.log`**. For every pattern it records one 
   A `HIT` with no matching `FIRED` means the hook installed but the game never ran that
   code path — a useful signal that the pattern found the wrong (dead) copy.
 
-If ultrawide isn't applying: confirm the game is v2.0.4, that `winmm.dll` is in the game
+If ultrawide isn't applying: confirm the game is a supported version (see [Compatibility](#compatibility)), that `winmm.dll` is in the game
 root, that `.asi`/`.ini` are in `scripts\`, and check the log for `MISS` lines.
 
 ## License & credits
